@@ -55,6 +55,14 @@ const nextConfig = {
     const cleanBase = rawApiUrl.replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
     return [
       {
+        source: '/api/create-order',
+        destination: `${cleanBase}/api/v1/create-order`,
+      },
+      {
+        source: '/api/verify-payment',
+        destination: `${cleanBase}/api/v1/verify-payment`,
+      },
+      {
         source: '/api/v1/:path*',
         destination: `${cleanBase}/api/v1/:path*`,
       },

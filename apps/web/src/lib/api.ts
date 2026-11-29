@@ -146,7 +146,7 @@ export interface QuoteResponse {
 
 export interface PlaceOrderPayload {
   quoteToken: string;
-  paymentMethod: 'COD' | 'RAZORPAY' | 'PHONEPE';
+  paymentMethod: 'COD' | 'RAZORPAY';
   customerName: string;
   customerPhone: string;
   customerEmail?: string;
@@ -165,13 +165,20 @@ export interface PlaceOrderResponse {
   orderId: string;
   orderNumber: string;
   trackingToken: string;
+  trackingUrl?: string;
   status: string;
-  totalAmountPaise: number;
-  paymentMethod: string;
-  phonepeRedirectUrl?: string;
+  totalAmountPaise?: number;
+  paymentMethod?: string;
   razorpayOrderId?: string;
   razorpayKeyId?: string;
-  currency: string;
+  currency?: string;
+  payment?: {
+    method: string;
+    amountPaise: number;
+    currency: string;
+    razorpayOrderId?: string;
+    razorpayKeyId?: string;
+  };
 }
 
 export interface TrackOrderResponse {
@@ -821,6 +828,56 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.message || 'Failed to place meal order');
+    }
+    return res.json();
+  },
+
+  // 5b. Create Razorpay Order (Direct Standard Checkout)
+  async createRazorpayOrder(amountPaise: number, receipt?: string, notes?: Record<string, any>) {
+    const base = getApiBase();
+    const res = await fetch(`${base}/payments/create-order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt, notes }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to create payment order');
+    }
+    return res.json();
+  },
+
+  // 5c. Verify Razorpay Payment Signature
+  async verifyRazorpayPayment(payload: {
+    orderId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+    razorpaySignature?: string;
+    razorpay_order_id?: string;
+    razorpay_payment_id?: string;
+    razorpay_signature?: string;
+  }) {
+    const base = getApiBase();
+    const razorpay_order_id = payload.razorpay_order_id || payload.razorpayOrderId;
+    const razorpay_payment_id = payload.razorpay_payment_id || payload.razorpayPaymentId;
+    const razorpay_signature = payload.razorpay_signature || payload.razorpaySignature;
+
+    const res = await fetch(`${base}/payments/verify-payment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: payload.orderId,
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpaySignature: razorpay_signature,
+        razorpay_order_id,
+        razorpay_payment_id,
+        razorpay_signature,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Payment signature verification failed');
     }
     return res.json();
   },

@@ -2,6 +2,8 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  UnauthorizedException,
+  InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -9,8 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'crypto';
-import { VerifyPaymentDto, RefundOrderDto } from './dto/payments.dto';
-import { PhonePeService } from './phonepe.service';
+import { VerifyPaymentDto, RefundOrderDto, CreateRazorpayOrderDto } from './dto/payments.dto';
 const Razorpay = require('razorpay');
 
 @Injectable()
@@ -23,8 +24,11 @@ export class PaymentsService {
     private readonly auditService: AuditService,
     private readonly outboxService: OutboxService,
     private readonly configService: ConfigService,
-    private readonly phonePeService: PhonePeService,
   ) {
+    this.initRazorpayClient();
+  }
+
+  private initRazorpayClient() {
     const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
     const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
     if (key_id && key_secret) {
@@ -32,90 +36,198 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * STEP 1: BACKEND - Create Razorpay Order
+   * Endpoint: POST /api/v1/payments/create-order or /api/create-order
+   * Minimum amount: 100 paise (₹1.00)
+   */
+  async createOrder(dto: CreateRazorpayOrderDto) {
+    const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
+    const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+
+    if (!key_id || !key_secret) {
+      this.logger.error('RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is not configured on server.');
+      throw new UnauthorizedException('Razorpay credentials not configured on the server.');
+    }
+
+    if (!this.razorpayClient) {
+      this.initRazorpayClient();
+    }
+
+    if (!dto.amount || dto.amount < 100) {
+      throw new BadRequestException('Amount must be at least 100 paise (₹1.00)');
+    }
+
+    try {
+      const currency = dto.currency || 'INR';
+      const receipt = dto.receipt || `rcpt_${Date.now()}`;
+
+      const options: any = {
+        amount: Math.round(dto.amount),
+        currency,
+        receipt,
+      };
+
+      if (dto.notes) {
+        options.notes = dto.notes;
+      }
+
+      const order = await this.razorpayClient.orders.create(options);
+
+      return {
+        order_id: order.id,
+        id: order.id,
+        amount: order.amount,
+        currency: order.currency,
+        key_id,
+      };
+    } catch (err: any) {
+      this.logger.error(`Razorpay orders.create failed: ${err.message || err}`);
+
+      if (err.statusCode === 401 || err.error?.code === 'BAD_REQUEST_ERROR' && err.error?.description?.includes('auth')) {
+        throw new UnauthorizedException('Razorpay authentication failure. Verify Key ID and Secret.');
+      }
+
+      throw new InternalServerErrorException(
+        err.error?.description || err.message || 'Razorpay order creation failed on payment gateway.'
+      );
+    }
+  }
+
+  /**
+   * STEP 3: BACKEND - Verify Signature
+   * Endpoint: POST /api/v1/payments/verify-payment or /api/verify-payment
+   * Algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
+   */
   async verifyPayment(dto: VerifyPaymentDto) {
     const secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
     if (!secret) {
-      throw new BadRequestException('RAZORPAY_KEY_SECRET is not configured on the server.');
+      throw new InternalServerErrorException('RAZORPAY_KEY_SECRET is not configured on the server.');
+    }
+
+    const orderIdParam = dto.orderId || dto.receipt;
+    const razorpayOrderId = dto.razorpayOrderId || dto.razorpay_order_id;
+    const razorpayPaymentId = dto.razorpayPaymentId || dto.razorpay_payment_id;
+    const razorpaySignature = dto.razorpaySignature || dto.razorpay_signature;
+
+    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      throw new BadRequestException('Missing required fields: razorpay_order_id, razorpay_payment_id, and razorpay_signature are mandatory.');
     }
 
     const generatedSignature = createHmac('sha256', secret)
-      .update(`${dto.razorpayOrderId}|${dto.razorpayPaymentId}`)
+      .update(`${razorpayOrderId}|${razorpayPaymentId}`)
       .digest('hex');
 
-    if (generatedSignature !== dto.razorpaySignature) {
+    if (generatedSignature !== razorpaySignature) {
+      this.logger.warn(`Signature mismatch for Razorpay order ${razorpayOrderId}: generated ${generatedSignature} != received ${razorpaySignature}`);
       throw new BadRequestException({
         code: 'PAYMENT_SIGNATURE_MISMATCH',
         message: 'Razorpay cryptographic payment signature verification failed.',
       });
     }
 
-    // Atomically update Order and PaymentAttempt
-    return this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.findUnique({
-        where: { id: dto.orderId },
-      });
-      if (!order) throw new NotFoundException('Order not found');
+    // Atomically update Order and PaymentAttempt if orderId matches our internal database
+    if (orderIdParam) {
+      return this.prisma.$transaction(async (tx) => {
+        const order = await tx.order.findFirst({
+          where: {
+            OR: [
+              { id: orderIdParam },
+              { orderNumber: orderIdParam },
+            ],
+          },
+        });
 
-      // Idempotency guard: If payment already captured, return success without duplicate writes/SMS
-      if (order.paymentStatus === 'CAPTURED') {
+        if (order) {
+          // Idempotency guard: If payment already captured, return success without duplicate writes
+          if (order.paymentStatus === 'CAPTURED') {
+            return {
+              success: true,
+              verified: true,
+              order_id: razorpayOrderId,
+              payment_id: razorpayPaymentId,
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              status: order.status,
+              message: 'Payment already verified and order confirmed.',
+            };
+          }
+
+          // Update payment attempt
+          await tx.paymentAttempt.updateMany({
+            where: { orderId: order.id, providerOrderId: razorpayOrderId },
+            data: {
+              providerPaymentId: razorpayPaymentId,
+              status: 'CAPTURED',
+              signatureVerified: true,
+            },
+          });
+
+          // Update Order Status
+          const updatedOrder = await tx.order.update({
+            where: { id: order.id },
+            data: {
+              status: 'PLACED',
+              paymentStatus: 'CAPTURED',
+            },
+          });
+
+          await tx.orderStatusEvent.create({
+            data: {
+              orderId: order.id,
+              fromStatus: order.status,
+              toStatus: 'PLACED',
+              actorType: 'SYSTEM',
+              reason: `Payment verified via Razorpay Standard Checkout [${razorpayPaymentId}]`,
+            },
+          });
+
+          // Enqueue notification outbox
+          await this.outboxService.enqueue(
+            'PAYMENT_CONFIRMED',
+            {
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              phone: order.customerPhone,
+              amountPaise: order.totalAmountPaise,
+            },
+            tx,
+          );
+
+          return {
+            success: true,
+            verified: true,
+            order_id: razorpayOrderId,
+            payment_id: razorpayPaymentId,
+            orderId: updatedOrder.id,
+            orderNumber: updatedOrder.orderNumber,
+            status: updatedOrder.status,
+            message: 'Payment verified and order successfully confirmed.',
+          };
+        }
+
         return {
+          success: true,
           verified: true,
-          orderId: order.id,
-          status: order.status,
-          message: 'Payment already verified and order confirmed.',
+          order_id: razorpayOrderId,
+          payment_id: razorpayPaymentId,
+          message: 'Payment signature verified successfully.',
         };
-      }
-
-      // Update payment attempt
-      await tx.paymentAttempt.updateMany({
-        where: { orderId: dto.orderId, providerOrderId: dto.razorpayOrderId },
-        data: {
-          providerPaymentId: dto.razorpayPaymentId,
-          status: 'CAPTURED',
-          signatureVerified: true,
-        },
       });
+    }
 
-      // Update Order Status
-      const updatedOrder = await tx.order.update({
-        where: { id: dto.orderId },
-        data: {
-          status: 'PLACED',
-          paymentStatus: 'CAPTURED',
-        },
-      });
-
-      await tx.orderStatusEvent.create({
-        data: {
-          orderId: dto.orderId,
-          fromStatus: order.status,
-          toStatus: 'PLACED',
-          actorType: 'SYSTEM',
-          reason: `Payment verified via Razorpay [${dto.razorpayPaymentId}]`,
-        },
-      });
-
-      // Enqueue notification outbox
-      await this.outboxService.enqueue(
-        'PAYMENT_CONFIRMED',
-        {
-          orderId: order.id,
-          orderNumber: order.orderNumber,
-          phone: order.customerPhone,
-          amountPaise: order.totalAmountPaise,
-        },
-        tx,
-      );
-
-      return {
-        verified: true,
-        orderId: updatedOrder.id,
-        status: updatedOrder.status,
-        message: 'Payment verified and order successfully confirmed.',
-      };
-    });
+    return {
+      success: true,
+      verified: true,
+      order_id: razorpayOrderId,
+      payment_id: razorpayPaymentId,
+      message: 'Payment signature verified successfully.',
+    };
   }
 
+  /**
+   * Razorpay S2S Webhook handler
+   */
   async handleRazorpayWebhook(rawBody: string, signature: string, payload: any) {
     const secret = this.configService.get<string>('RAZORPAY_WEBHOOK_SECRET');
     if (secret) {
@@ -186,142 +298,9 @@ export class PaymentsService {
     return { status: 'ok' };
   }
 
-  async handlePhonePeWebhookPayload(decoded: any) {
-    const data = decoded?.data;
-    const merchantTransactionId = data?.merchantTransactionId;
-    const phonepeTransactionId = data?.transactionId;
-    const amount = data?.amount;
-    const code = decoded?.code;
-    const state = data?.state;
-
-    if (!merchantTransactionId) {
-      throw new BadRequestException('Missing merchantTransactionId in webhook payload');
-    }
-
-    // Event deduplication via providerEventId
-    const eventId = `phonepe_${phonepeTransactionId || merchantTransactionId}_${Date.now()}`;
-    const existing = await this.prisma.paymentEvent.findFirst({
-      where: { providerEventId: { startsWith: `phonepe_${phonepeTransactionId || merchantTransactionId}` } },
-    });
-    if (existing) {
-      this.logger.log(`Ignoring duplicate PhonePe webhook event for ${merchantTransactionId}`);
-      return { status: 'already_processed', success: true };
-    }
-
-    await this.prisma.paymentEvent.create({
-      data: {
-        providerEventId: eventId,
-        eventType: code || 'PHONEPE_WEBHOOK',
-        payload: decoded,
-      },
-    }).catch(() => {});
-
-    // Lookup payment attempt
-    const paymentAttempt = await this.prisma.paymentAttempt.findFirst({
-      where: { providerOrderId: merchantTransactionId },
-      include: { order: true },
-    });
-
-    let order = paymentAttempt?.order;
-    if (!order) {
-      const baseOrderNumber = merchantTransactionId.split('-P')[0];
-      order = await this.prisma.order.findFirst({
-        where: { orderNumber: baseOrderNumber },
-      });
-    }
-
-    if (!order) {
-      this.logger.error(`Order not found for PhonePe transaction ${merchantTransactionId}`);
-      throw new NotFoundException(`Order not found for transaction ${merchantTransactionId}`);
-    }
-
-    // Idempotency: if already CAPTURED, return 200 immediately
-    if (order.paymentStatus === 'CAPTURED') {
-      return { status: 'already_captured', success: true };
-    }
-
-    // Amount verification guard against tampering
-    if (typeof amount === 'number' && amount !== order.totalAmountPaise) {
-      this.logger.error(`Amount tampering detected for ${order.orderNumber}: expected ${order.totalAmountPaise}, got ${amount}`);
-      throw new BadRequestException('Amount tampering detected');
-    }
-
-    const isSuccess = code === 'PAYMENT_SUCCESS' || state === 'COMPLETED';
-
-    if (isSuccess) {
-      return this.prisma.$transaction(async (tx) => {
-        if (paymentAttempt) {
-          await tx.paymentAttempt.update({
-            where: { id: paymentAttempt.id },
-            data: {
-              status: 'CAPTURED',
-              providerPaymentId: phonepeTransactionId,
-              signatureVerified: true,
-            },
-          });
-        }
-
-        const updatedOrder = await tx.order.update({
-          where: { id: order!.id },
-          data: {
-            status: 'PLACED',
-            paymentStatus: 'CAPTURED',
-          },
-        });
-
-        await tx.orderStatusEvent.create({
-          data: {
-            orderId: order!.id,
-            fromStatus: order!.status,
-            toStatus: 'PLACED',
-            actorType: 'SYSTEM',
-            reason: `Payment verified via PhonePe [${phonepeTransactionId || merchantTransactionId}]`,
-          },
-        });
-
-        await this.outboxService.enqueue(
-          'PAYMENT_CONFIRMED',
-          {
-            orderId: order!.id,
-            orderNumber: order!.orderNumber,
-            phone: order!.customerPhone,
-            amountPaise: order!.totalAmountPaise,
-          },
-          tx,
-        );
-
-        return { success: true, status: 'confirmed', orderNumber: updatedOrder.orderNumber };
-      });
-    } else {
-      if (paymentAttempt) {
-        await this.prisma.paymentAttempt.update({
-          where: { id: paymentAttempt.id },
-          data: {
-            status: 'FAILED',
-            providerPaymentId: phonepeTransactionId,
-          },
-        }).catch(() => {});
-      }
-
-      await this.prisma.order.update({
-        where: { id: order.id },
-        data: { paymentStatus: 'FAILED' },
-      }).catch(() => {});
-
-      return { success: false, status: 'failed', code };
-    }
-  }
-
-  async reconcilePhonePeOrder(merchantTransactionId: string) {
-    const statusRes = await this.phonePeService.checkTransactionStatus(merchantTransactionId);
-    if (!statusRes) return null;
-
-    if (statusRes.code === 'PAYMENT_SUCCESS' || statusRes.data?.state === 'COMPLETED') {
-      return this.handlePhonePeWebhookPayload(statusRes);
-    }
-    return statusRes;
-  }
-
+  /**
+   * Refund order via Razorpay API
+   */
   async processRefund(orderId: string, dto: RefundOrderDto, adminId?: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -330,33 +309,12 @@ export class PaymentsService {
     if (!order) throw new NotFoundException('Order not found');
 
     const paymentAttempt = order.paymentAttempts.find((p) => p.status === 'CAPTURED');
-    if (!paymentAttempt && (order.paymentMethod === 'RAZORPAY' || order.paymentMethod === 'PHONEPE')) {
+    if (!paymentAttempt && order.paymentMethod === 'RAZORPAY') {
       throw new BadRequestException('Cannot refund order without captured online payment');
     }
 
     let providerRefundId: string;
-    if (order.paymentMethod === 'PHONEPE') {
-      if (!paymentAttempt?.providerPaymentId) {
-        throw new BadRequestException('Cannot process PhonePe refund: missing captured payment ID');
-      }
-      try {
-        const refundTxnId = `REF_${order.orderNumber}_${Date.now()}`;
-        const phonePeRefund = await this.phonePeService.initiateRefund({
-          refundTransactionId: refundTxnId,
-          originalTransactionId: paymentAttempt.providerPaymentId,
-          amountPaise: dto.amountPaise,
-          reason: dto.reason,
-        });
-
-        if (!phonePeRefund.success && phonePeRefund.code !== 'PAYMENT_PENDING') {
-          throw new Error(phonePeRefund.message || 'PhonePe refund rejected');
-        }
-        providerRefundId = phonePeRefund.data?.transactionId || refundTxnId;
-      } catch (err) {
-        this.logger.error(`PhonePe refund failed: ${(err as Error).message}`);
-        throw new BadRequestException(`PhonePe refund failed: ${(err as Error).message}`);
-      }
-    } else if (order.paymentMethod === 'RAZORPAY') {
+    if (order.paymentMethod === 'RAZORPAY') {
       if (!this.razorpayClient || !paymentAttempt?.providerPaymentId) {
         throw new BadRequestException('Cannot process Razorpay refund: gateway not initialized or missing payment ID');
       }

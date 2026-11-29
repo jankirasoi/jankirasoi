@@ -1,82 +1,57 @@
-import { Controller, Post, Get, Body, Req, Res, Headers, Param, Query, UseGuards, BadRequestException, HttpCode } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiHeader, ApiParam } from '@nestjs/swagger';
+import { Controller, Post, Body, Req, Headers, Param, UseGuards, BadRequestException, HttpCode } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiHeader } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
-import { PhonePeService } from './phonepe.service';
-import { VerifyPaymentDto, RefundOrderDto } from './dto/payments.dto';
+import { VerifyPaymentDto, RefundOrderDto, CreateRazorpayOrderDto } from './dto/payments.dto';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { Request, Response } from 'express';
+import { Request } from 'express';
 
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
-  constructor(
-    private readonly paymentsService: PaymentsService,
-    private readonly phonePeService: PhonePeService,
-  ) {}
+  constructor(private readonly paymentsService: PaymentsService) {}
 
-  @Post('verify')
-  @ApiOperation({ summary: 'Verify Razorpay payment signature from client checkout handoff' })
+  @Post('create-order')
+  @ApiOperation({ summary: 'STEP 1: Create Razorpay Standard Checkout order' })
+  async createOrder(@Body() dto: CreateRazorpayOrderDto) {
+    return this.paymentsService.createOrder(dto);
+  }
+
+  @Post('verify-payment')
+  @ApiOperation({ summary: 'STEP 3: Verify Razorpay payment signature' })
   async verifyPayment(@Body() dto: VerifyPaymentDto) {
     return this.paymentsService.verifyPayment(dto);
   }
 
-  @Get('phonepe/return')
-  @ApiOperation({ summary: 'Handle customer browser return from PhonePe checkout' })
-  async handlePhonePeReturn(
-    @Req() req: Request,
-    @Res() res: Response,
-    @Query('token') trackingToken: string,
-    @Query('orderNumber') orderNumber: string,
-    @Query('txnId') txnId: string,
-  ) {
-    try {
-      const targetTxn = txnId || orderNumber;
-      if (targetTxn) {
-        await this.paymentsService.reconcilePhonePeOrder(targetTxn);
-      }
-    } catch {}
+  @Post('verify')
+  @ApiOperation({ summary: 'Verify Razorpay payment signature (alias)' })
+  async verifyPaymentAlias(@Body() dto: VerifyPaymentDto) {
+    return this.paymentsService.verifyPayment(dto);
+  }
+}
 
-    const targetUrl = `/track?token=${encodeURIComponent(trackingToken || orderNumber || '')}`;
-    return res.redirect(targetUrl);
+@ApiTags('Direct Payment Endpoints')
+@Controller()
+export class DirectRazorpayController {
+  constructor(private readonly paymentsService: PaymentsService) {}
+
+  @Post('create-order')
+  @ApiOperation({ summary: 'STEP 1: Direct create order endpoint' })
+  async createOrderDirect(@Body() dto: CreateRazorpayOrderDto) {
+    return this.paymentsService.createOrder(dto);
   }
 
-  @Get('phonepe/status/:txnId')
-  @ApiOperation({ summary: 'Query live PhonePe transaction status by merchant transaction ID' })
-  @ApiParam({ name: 'txnId', description: 'PhonePe merchant transaction ID' })
-  async getPhonePeStatus(@Param('txnId') txnId: string) {
-    return this.paymentsService.reconcilePhonePeOrder(txnId);
+  @Post('verify-payment')
+  @ApiOperation({ summary: 'STEP 3: Direct verify payment endpoint' })
+  async verifyPaymentDirect(@Body() dto: VerifyPaymentDto) {
+    return this.paymentsService.verifyPayment(dto);
   }
 }
 
 @ApiTags('Webhooks')
 @Controller('webhooks')
 export class WebhooksController {
-  constructor(
-    private readonly paymentsService: PaymentsService,
-    private readonly phonePeService: PhonePeService,
-  ) {}
-
-  @Post('phonepe')
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Handle raw-body signed webhook events from PhonePe' })
-  @ApiHeader({ name: 'x-verify', required: true })
-  async handlePhonePeWebhook(
-    @Body() body: { response?: string },
-    @Headers('x-verify') xVerify: string,
-  ) {
-    if (!body?.response || !xVerify) {
-      throw new BadRequestException('Missing response payload or x-verify signature header');
-    }
-
-    const isValid = this.phonePeService.verifyWebhookChecksum(body.response, xVerify);
-    if (!isValid) {
-      throw new BadRequestException('PhonePe cryptographic signature verification failed');
-    }
-
-    const decoded = JSON.parse(Buffer.from(body.response, 'base64').toString('utf8'));
-    return this.paymentsService.handlePhonePeWebhookPayload(decoded);
-  }
+  constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('razorpay')
   @ApiOperation({ summary: 'Handle raw-body signed webhook events from Razorpay' })

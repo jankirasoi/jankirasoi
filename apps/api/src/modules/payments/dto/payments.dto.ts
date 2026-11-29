@@ -1,26 +1,67 @@
-import { IsString, IsNotEmpty, IsInt, Min } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { IsString, IsNotEmpty, IsInt, Min, IsOptional } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+
+export class CreateRazorpayOrderDto {
+  @ApiProperty({ example: 42000, description: 'Order amount in paise (minimum 100 paise = ₹1.00)' })
+  @IsInt()
+  @Min(100)
+  amount: number;
+
+  @ApiPropertyOptional({ example: 'INR', default: 'INR' })
+  @IsString()
+  @IsOptional()
+  currency?: string = 'INR';
+
+  @ApiPropertyOptional({ example: 'ord_12345678', description: 'Internal order receipt ID' })
+  @IsString()
+  @IsOptional()
+  receipt?: string;
+
+  @ApiPropertyOptional({ example: { orderNumber: 'JR-20261129-1024' } })
+  @IsOptional()
+  notes?: Record<string, string>;
+}
 
 export class VerifyPaymentDto {
-  @ApiProperty({ example: 'ord_918237190' })
+  @ApiPropertyOptional({ example: 'ord_918237190', description: 'Internal Order UUID or Receipt' })
   @IsString()
-  @IsNotEmpty()
-  orderId: string;
+  @IsOptional()
+  orderId?: string;
 
-  @ApiProperty({ example: 'order_NXK92kd81ks9' })
+  @ApiPropertyOptional({ example: 'ord_918237190' })
   @IsString()
-  @IsNotEmpty()
-  razorpayOrderId: string;
+  @IsOptional()
+  receipt?: string;
 
-  @ApiProperty({ example: 'pay_NXK98al91ka' })
+  @ApiPropertyOptional({ example: 'order_NXK92kd81ks9' })
   @IsString()
-  @IsNotEmpty()
-  razorpayPaymentId: string;
+  @IsOptional()
+  razorpayOrderId?: string;
 
-  @ApiProperty({ example: '9ef8a17684bc871239de981a8b6c5432...' })
+  @ApiPropertyOptional({ example: 'order_NXK92kd81ks9' })
   @IsString()
-  @IsNotEmpty()
-  razorpaySignature: string;
+  @IsOptional()
+  razorpay_order_id?: string;
+
+  @ApiPropertyOptional({ example: 'pay_NXK98al91ka' })
+  @IsString()
+  @IsOptional()
+  razorpayPaymentId?: string;
+
+  @ApiPropertyOptional({ example: 'pay_NXK98al91ka' })
+  @IsString()
+  @IsOptional()
+  razorpay_payment_id?: string;
+
+  @ApiPropertyOptional({ example: '9ef8a17684bc871239de981a8b6c5432...' })
+  @IsString()
+  @IsOptional()
+  razorpaySignature?: string;
+
+  @ApiPropertyOptional({ example: '9ef8a17684bc871239de981a8b6c5432...' })
+  @IsString()
+  @IsOptional()
+  razorpay_signature?: string;
 }
 
 export class RefundOrderDto {

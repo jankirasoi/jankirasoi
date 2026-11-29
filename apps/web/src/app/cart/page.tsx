@@ -2,11 +2,31 @@
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
+import Script from 'next/script';
 import { useRouter } from 'next/navigation';
 import { api, DeliverySlot, QuoteResponse, DEFAULT_FOOD_IMAGE, UserProfile, MenuItem, CatalogResponse, resolveDishImageUrl, DEFAULT_DISH_IMAGES } from '../../lib/api';
 import { useCart } from '../../context/CartContext';
 import LocationMapModal, { LocationData } from '../../components/LocationMapModal';
 import { getDistanceFromKitchen } from '../../lib/deliveryTiming';
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined') return resolve(false);
+    if ((window as any).Razorpay) return resolve(true);
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true));
+      existing.addEventListener('error', () => resolve(false));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export default function CartPage() {
   const router = useRouter();
@@ -27,6 +47,11 @@ export default function CartPage() {
     showToastRef.current = showToast;
   }, [showToast]);
 
+  // Pre-load Razorpay checkout script on cart page load
+  useEffect(() => {
+    loadRazorpayCheckoutScript().catch(() => {});
+  }, []);
+
   // Address & Customer form state
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [isAddressConfirmModalOpen, setIsAddressConfirmModalOpen] = useState(false);
@@ -45,7 +70,7 @@ export default function CartPage() {
   const [isEditingAddress, setIsEditingAddress] = useState(false);
   const [showCookingInput, setShowCookingInput] = useState(false);
   const [pinStatusMsg, setPinStatusMsg] = useState<{ text: string; isError: boolean } | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'COD' | 'PHONEPE' | 'RAZORPAY'>('PHONEPE');
+  const [paymentMethod, setPaymentMethod] = useState<'COD' | 'RAZORPAY'>('RAZORPAY');
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [riderTab, setRiderTab] = useState<'DELIVERY_TYPE' | 'TIP' | 'INSTRUCTIONS'>('INSTRUCTIONS');
@@ -593,13 +618,12 @@ export default function CartPage() {
         }
       }
 
-      // Successfully placed: reset idempotency key and clear cart
+      // Successfully placed on backend
       orderIdempotencyKeyRef.current = null;
       setOrderSuccessData({
         orderNumber: orderResult.orderNumber,
         trackingToken: orderResult.trackingToken,
       });
-      clearCart();
 
       // Instant 0ms local broadcast to any open kitchen admin tab
       try {
@@ -627,7 +651,7 @@ export default function CartPage() {
             id: orderResult.orderNumber,
             orderNumber: orderResult.orderNumber,
             trackingToken: orderResult.trackingToken,
-            status: orderResult.status || 'PLACED',
+            status: orderResult.status || (paymentMethod === 'COD' ? 'PLACED' : 'PENDING_PAYMENT'),
             totalAmountPaise: finalTotalPaise,
             paymentMethod: paymentMethod,
             createdAt: new Date().toISOString(),
@@ -661,13 +685,104 @@ export default function CartPage() {
         })
         .catch(() => {});
 
-      // If PhonePe payment session was created, redirect directly to PhonePe gateway
-      if (orderResult.phonepeRedirectUrl) {
-        showToast('Opening PhonePe secure payment gateway...');
-        window.location.href = orderResult.phonepeRedirectUrl;
+      // If Razorpay Online Payment selected, open Razorpay Standard Checkout modal
+      if (paymentMethod === 'RAZORPAY') {
+        const isScriptLoaded = await loadRazorpayCheckoutScript();
+        if (!isScriptLoaded) {
+          setPlacingOrder(false);
+          isSubmittingOrderRef.current = false;
+          showToast('Failed to load Razorpay payment gateway. Please check your internet connection.', true);
+          return;
+        }
+
+        const rzpKeyId =
+          orderResult.payment?.razorpayKeyId ||
+          orderResult.razorpayKeyId ||
+          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+          'rzp_test_U5vyoj3wHgCc0a';
+
+        const rzpOrderId = orderResult.payment?.razorpayOrderId || orderResult.razorpayOrderId;
+
+        if (!rzpOrderId) {
+          setPlacingOrder(false);
+          isSubmittingOrderRef.current = false;
+          showToast('Payment gateway error: Razorpay order ID not received.', true);
+          return;
+        }
+
+        const rzpOptions = {
+          key: rzpKeyId,
+          amount: orderResult.payment?.amountPaise || finalTotalPaise,
+          currency: 'INR',
+          name: 'Janki Rasoi',
+          description: `Order ${orderResult.orderNumber} - Healthy Homestyle Meals`,
+          image: 'https://jankirasoi.in/favicon.ico',
+          order_id: rzpOrderId,
+          prefill: {
+            name: customerName.trim(),
+            contact: customerPhone.trim(),
+          },
+          notes: {
+            orderNumber: orderResult.orderNumber,
+            orderId: orderResult.orderId,
+          },
+          theme: {
+            color: '#008744',
+          },
+          modal: {
+            ondismiss: () => {
+              setPlacingOrder(false);
+              isSubmittingOrderRef.current = false;
+              showToast('Payment window closed. You can retry checkout anytime.', true);
+            },
+          },
+          handler: async (response: {
+            razorpay_payment_id: string;
+            razorpay_order_id: string;
+            razorpay_signature: string;
+          }) => {
+            try {
+              showToast('Verifying payment signature with kitchen server...');
+              await api.verifyRazorpayPayment({
+                orderId: orderResult.orderId,
+                razorpayOrderId: response.razorpay_order_id,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpaySignature: response.razorpay_signature,
+              });
+
+              clearCart();
+              setPlacingOrder(false);
+              isSubmittingOrderRef.current = false;
+              showToast('Payment successful! Your order has been placed.');
+              router.push(`/track?token=${orderResult.trackingToken}`);
+            } catch (verifyErr: any) {
+              setPlacingOrder(false);
+              isSubmittingOrderRef.current = false;
+              showToast(
+                verifyErr.message || 'Payment signature verification failed. Please contact kitchen support.',
+                true
+              );
+            }
+          },
+        };
+
+        const rzpInstance = new (window as any).Razorpay(rzpOptions);
+        rzpInstance.on('payment.failed', (failedRes: any) => {
+          setPlacingOrder(false);
+          isSubmittingOrderRef.current = false;
+          const failureReason =
+            failedRes.error?.description || failedRes.error?.reason || 'Payment failed or cancelled';
+          showToast(`Payment failed: ${failureReason}`, true);
+        });
+
+        rzpInstance.open();
         return;
       }
 
+      // COD payment flow
+      clearCart();
+      setPlacingOrder(false);
+      isSubmittingOrderRef.current = false;
       showToast('Order confirmed! Opening live tracking...');
       router.push(`/track?token=${orderResult.trackingToken}`);
     } catch (err: any) {
@@ -1329,13 +1444,13 @@ export default function CartPage() {
                       : 'bg-[#EAF4ED] text-[#38754A] border-[#CBE8D3]'
                   }`}>
                     <span className="material-symbols-outlined text-[20px]">
-                      {paymentMethod === 'COD' ? 'payments' : 'qr_code_2'}
+                      {paymentMethod === 'COD' ? 'payments' : 'credit_card'}
                     </span>
                   </div>
                   <div>
                     <p className="text-[10px] uppercase font-extrabold tracking-wider text-[#77786F]">Payment Method</p>
                     <p className="text-xs font-extrabold text-[#292D26]">
-                      {paymentMethod === 'COD' ? 'Cash / UPI on Delivery' : 'PhonePe / UPI / Cards'}
+                      {paymentMethod === 'COD' ? 'Cash / UPI on Delivery' : 'Razorpay (UPI / Cards / NetBanking)'}
                     </p>
                   </div>
                 </div>
@@ -1386,7 +1501,7 @@ export default function CartPage() {
                 : 'bg-[#EAF4ED] text-[#38754A] border-[#CBE8D3]'
             }`}>
               <span className="material-symbols-outlined text-[20px]">
-                {paymentMethod === 'COD' ? 'payments' : 'qr_code_2'}
+                {paymentMethod === 'COD' ? 'payments' : 'credit_card'}
               </span>
             </div>
 
@@ -1402,10 +1517,10 @@ export default function CartPage() {
                 </span>
               </div>
               <div className="flex items-center gap-1 font-extrabold text-xs text-[#292D26] truncate mt-0.5">
-                <span>{paymentMethod === 'COD' ? 'Cash on Delivery' : 'PhonePe / UPI / Cards'}</span>
+                <span>{paymentMethod === 'COD' ? 'Cash on Delivery' : 'Razorpay (UPI, Cards, GPay)'}</span>
               </div>
               <span className="text-[10px] text-[#77786F] truncate leading-tight mt-0.5">
-                {paymentMethod === 'COD' ? 'Pay cash or scan QR on arrival' : 'PhonePe, GPay, Paytm, Cards & NetBanking'}
+                {paymentMethod === 'COD' ? 'Pay cash or scan QR on arrival' : 'UPI, Cards, NetBanking & Wallets'}
               </span>
             </div>
           </div>
@@ -1620,38 +1735,38 @@ export default function CartPage() {
 
             {/* Payment Options */}
             <div className="p-4 flex flex-col gap-2.5">
-              {/* Option 1: PhonePe / Online UPI / Cards */}
+              {/* Option 1: Razorpay Standard Checkout (UPI, Cards, NetBanking) */}
               <div
                 onClick={() => {
-                  setPaymentMethod('PHONEPE');
+                  setPaymentMethod('RAZORPAY');
                   setIsPaymentModalOpen(false);
                 }}
                 className={`p-3.5 rounded-2xl border-2 flex items-center justify-between cursor-pointer transition-all ${
-                  paymentMethod === 'PHONEPE' || paymentMethod === 'RAZORPAY'
+                  paymentMethod === 'RAZORPAY'
                     ? 'border-[#38754A] bg-[#EAF4ED]/40 shadow-xs'
                     : 'border-[#EEE7DC] hover:border-slate-300 bg-white'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#5f259f]/10 text-[#5f259f] flex items-center justify-center font-bold text-lg shrink-0 border border-[#5f259f]/20">
-                    <span className="material-symbols-outlined text-[22px]">account_balance_wallet</span>
+                  <div className="w-10 h-10 rounded-xl bg-[#008744]/10 text-[#008744] flex items-center justify-center font-bold text-lg shrink-0 border border-[#008744]/20">
+                    <span className="material-symbols-outlined text-[22px]">credit_card</span>
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-sm text-[#292D26]">PhonePe / UPI / Cards</span>
+                      <span className="font-extrabold text-sm text-[#292D26]">Razorpay Standard Checkout</span>
                       <span className="px-2 py-0.5 rounded-full bg-[#EAF4ED] text-[#285C38] border border-[#CBE8D3] font-extrabold text-[10px]">
                         RECOMMENDED
                       </span>
                     </div>
                     <p className="text-xs text-[#77786F] mt-0.5">
-                      PhonePe, Google Pay, Paytm, UPI, Cards, Netbanking
+                      UPI (Google Pay, PhonePe, Paytm), Cards, NetBanking
                     </p>
                   </div>
                 </div>
                 <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ml-2 ${
-                  paymentMethod === 'PHONEPE' || paymentMethod === 'RAZORPAY' ? 'border-[#38754A] bg-[#38754A]' : 'border-slate-300'
+                  paymentMethod === 'RAZORPAY' ? 'border-[#38754A] bg-[#38754A]' : 'border-slate-300'
                 }`}>
-                  {(paymentMethod === 'PHONEPE' || paymentMethod === 'RAZORPAY') && <span className="w-2 h-2 rounded-full bg-white"></span>}
+                  {paymentMethod === 'RAZORPAY' && <span className="w-2 h-2 rounded-full bg-white"></span>}
                 </div>
               </div>
 

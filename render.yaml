@@ -72,15 +72,11 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      # PhonePe Payment Gateway
-      - key: PHONEPE_ENV
+      # Razorpay Payment Gateway
+      - key: RAZORPAY_KEY_ID
         sync: false
-      - key: PHONEPE_MERCHANT_ID
+      - key: RAZORPAY_KEY_SECRET
         sync: false
-      - key: PHONEPE_SALT_KEY
-        sync: false
-      - key: PHONEPE_SALT_INDEX
-        sync: false
-      - key: PHONEPE_CALLBACK_HOST
+      - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
 

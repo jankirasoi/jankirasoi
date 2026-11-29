@@ -11,7 +11,6 @@ import { randomBytes, randomUUID, createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { OrdersEventsService } from '../events/orders-events.service';
 import { DeliveryZonesService } from '../delivery-zones/delivery-zones.service';
-import { PhonePeService } from '../payments/phonepe.service';
 import { RedisService } from '../../common/redis/redis.service';
 const Razorpay = require('razorpay');
 
@@ -58,7 +57,6 @@ export class CheckoutService {
     private readonly configService: ConfigService,
     private readonly ordersEventsService: OrdersEventsService,
     private readonly deliveryZonesService: DeliveryZonesService,
-    private readonly phonePeService: PhonePeService,
     private readonly redis: RedisService,
   ) {
     const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
@@ -354,39 +352,13 @@ export class CheckoutService {
       });
 
       if (existing) {
-        if (existing.paymentMethod === 'PHONEPE') {
-          const attemptsCount = await this.prisma.paymentAttempt.count({
-            where: { orderId: existing.id },
+        let existingRazorpayOrderId: string | undefined;
+        if (existing.paymentMethod === 'RAZORPAY') {
+          const attempt = await this.prisma.paymentAttempt.findFirst({
+            where: { orderId: existing.id, provider: 'RAZORPAY' },
+            orderBy: { createdAt: 'desc' },
           });
-          const phonePeRes = await this.phonePeService.initiatePayment({
-            orderNumber: existing.orderNumber,
-            attemptNumber: attemptsCount + 1,
-            amountPaise: existing.totalAmountPaise,
-            customerPhone: existing.customerPhone,
-            trackingToken: existing.trackingToken,
-          });
-
-          await this.prisma.paymentAttempt.create({
-            data: {
-              orderId: existing.id,
-              provider: 'PHONEPE',
-              providerOrderId: phonePeRes.merchantTransactionId,
-              amountPaise: existing.totalAmountPaise,
-              currency: 'INR',
-              status: 'PENDING',
-              signatureVerified: false,
-            },
-          });
-
-          const res = {
-            orderId: existing.id,
-            orderNumber: existing.orderNumber,
-            trackingToken: existing.trackingToken,
-            status: existing.status,
-            phonepeRedirectUrl: phonePeRes.redirectUrl,
-          };
-          this.idempotencyCache.set(idempotencyKey, { result: res, expiry: Date.now() + 10 * 60 * 1000 });
-          return res;
+          existingRazorpayOrderId = attempt?.providerOrderId;
         }
 
         const res = {
@@ -394,6 +366,13 @@ export class CheckoutService {
           orderNumber: existing.orderNumber,
           trackingToken: existing.trackingToken,
           status: existing.status,
+          payment: {
+            method: existing.paymentMethod,
+            amountPaise: existing.totalAmountPaise,
+            currency: 'INR',
+            razorpayOrderId: existingRazorpayOrderId,
+            razorpayKeyId: this.configService.get<string>('RAZORPAY_KEY_ID') || undefined,
+          },
         };
         this.idempotencyCache.set(idempotencyKey, { result: res, expiry: Date.now() + 10 * 60 * 1000 });
         return res;
@@ -531,44 +510,20 @@ export class CheckoutService {
     this.slotCache.delete(slotCacheKey);
 
     let razorpayOrderId: string | undefined = undefined;
-    let phonepeRedirectUrl: string | undefined = undefined;
 
-    if (dto.paymentMethod === 'PHONEPE') {
-      try {
-        const phonePeRes = await this.phonePeService.initiatePayment({
-          orderNumber,
-          attemptNumber: 1,
-          amountPaise: cached.totalAmountPaise,
-          customerPhone: dto.customerPhone,
-          trackingToken,
-        });
-
-        phonepeRedirectUrl = phonePeRes.redirectUrl;
-
-        await this.prisma.paymentAttempt.create({
-          data: {
-            orderId,
-            provider: 'PHONEPE',
-            providerOrderId: phonePeRes.merchantTransactionId,
-            amountPaise: cached.totalAmountPaise,
-            currency: 'INR',
-            status: 'PENDING',
-            signatureVerified: false,
-          },
-        });
-      } catch (err) {
-        this.logger.error(`PhonePe payment initiation failed: ${(err as Error).message}`);
-        // Clean up created order record so database is not left in an unpayable state
-        try {
-          await this.prisma.$executeRawUnsafe(`
-            DELETE FROM orders WHERE id = '${orderId}';
-          `);
-        } catch {}
-        throw new BadRequestException(`PhonePe payment error: ${(err as Error).message}`);
-      }
-    } else if (dto.paymentMethod === 'RAZORPAY') {
+    if (dto.paymentMethod === 'RAZORPAY') {
       if (!this.razorpayClient) {
-        throw new BadRequestException('Razorpay payment gateway is not initialized on the server.');
+        const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
+        const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+        if (key_id && key_secret) {
+          this.razorpayClient = new Razorpay({ key_id, key_secret });
+        }
+      }
+      if (!this.razorpayClient) {
+        throw new BadRequestException('Razorpay payment gateway is not configured on the server.');
+      }
+      if (cached.totalAmountPaise < 100) {
+        throw new BadRequestException('Order amount must be at least 100 paise (₹1.00).');
       }
       try {
         const rzpOrder = await this.razorpayClient.orders.create({
@@ -594,6 +549,11 @@ export class CheckoutService {
         });
       } catch (err) {
         this.logger.error(`Razorpay order creation failed: ${(err as Error).message}`);
+        try {
+          await this.prisma.$executeRawUnsafe(`
+            DELETE FROM orders WHERE id = '${orderId}';
+          `);
+        } catch {}
         throw new BadRequestException(`Payment gateway error: ${(err as Error).message}`);
       }
     }
@@ -604,12 +564,10 @@ export class CheckoutService {
       status: orderStatus,
       trackingToken,
       trackingUrl: `https://jankirasoi.in/orders/track/${trackingToken}`,
-      phonepeRedirectUrl,
       payment: {
         method: dto.paymentMethod,
         amountPaise: cached.totalAmountPaise,
         currency: 'INR',
-        phonepeRedirectUrl,
         razorpayOrderId,
         razorpayKeyId: this.configService.get<string>('RAZORPAY_KEY_ID') || undefined,
       },
