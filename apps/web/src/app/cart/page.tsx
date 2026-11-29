@@ -698,8 +698,14 @@ export default function CartPage() {
         const rzpKeyId =
           orderResult.payment?.razorpayKeyId ||
           orderResult.razorpayKeyId ||
-          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-          'rzp_test_U5xPS5mIT0U288';
+          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+
+        if (!rzpKeyId) {
+          setPlacingOrder(false);
+          isSubmittingOrderRef.current = false;
+          showToast('Payment gateway configuration missing. Please contact kitchen support.', true);
+          return;
+        }
 
         const rzpOrderId = orderResult.payment?.razorpayOrderId || orderResult.razorpayOrderId;
 
