@@ -699,7 +699,7 @@ export default function CartPage() {
           orderResult.payment?.razorpayKeyId ||
           orderResult.razorpayKeyId ||
           process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-          'rzp_test_U5vyoj3wHgCc0a';
+          'rzp_test_U5xPS5mIT0U288';
 
         const rzpOrderId = orderResult.payment?.razorpayOrderId || orderResult.razorpayOrderId;
 

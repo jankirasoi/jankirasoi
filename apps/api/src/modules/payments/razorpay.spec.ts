@@ -3,8 +3,8 @@ import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 
 describe('Razorpay Standard Checkout Verification & Order Creation', () => {
-  const testSecret = 'AHe0fy0Htr8wyAmaz2HowVJB';
-  const testKeyId = 'rzp_test_U5vyoj3wHgCc0a';
+  const testSecret = 'jaOLnmqeM8xkynALFBneW54k';
+  const testKeyId = 'rzp_test_U5xPS5mIT0U288';
 
   describe('HMAC-SHA256 Signature Algorithm', () => {
     it('should generate correct HMAC-SHA256 signature and match', () => {
