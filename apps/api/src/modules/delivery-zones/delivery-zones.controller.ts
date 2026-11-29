@@ -137,6 +137,35 @@ export class DeliveryZonesController {
     return this.olaMapsService.snapToRoad(body.points);
   }
 
+  @Get('settings')
+  @ApiOperation({ summary: 'Get delivery settings including radius and dynamic delivery charges' })
+  async getSettings() {
+    return this.zonesService.getDeliverySettings();
+  }
+
+  @Post('settings')
+  @ApiOperation({ summary: 'Update delivery settings (above 5km delivery fee)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        above5kmDeliveryFeePaise: { type: 'number', example: 5000 },
+        feeRupees: { type: 'number', example: 50 },
+      },
+    },
+  })
+  async updateSettings(
+    @Body() body: { above5kmDeliveryFeePaise?: number; feeRupees?: number },
+  ) {
+    const feePaise =
+      typeof body?.above5kmDeliveryFeePaise === 'number'
+        ? body.above5kmDeliveryFeePaise
+        : typeof body?.feeRupees === 'number'
+        ? Math.round(body.feeRupees * 100)
+        : 5000;
+    return this.zonesService.updateDeliverySettings(feePaise);
+  }
+
   @Get()
   @Header('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800')
   @ApiOperation({ summary: 'List all active delivery zones' })

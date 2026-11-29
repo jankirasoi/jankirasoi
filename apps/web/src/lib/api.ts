@@ -121,6 +121,8 @@ export interface QuoteRequest {
   deliverySlotId: string;
   pincode: string;
   items: QuoteRequestItem[];
+  deliveryLat?: number;
+  deliveryLng?: number;
 }
 
 export interface QuoteResponse {
@@ -779,6 +781,38 @@ export const api = {
     } catch {
       return points;
     }
+  },
+
+  // 2g. Delivery Settings & Dynamic Charges
+  async getDeliverySettings() {
+    const base = getApiBase();
+    try {
+      const res = await fetch(`${base}/delivery-zones/settings`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('Failed to fetch delivery settings');
+      return await res.json();
+    } catch {
+      return {
+        kitchenLat: 22.6288,
+        kitchenLng: 75.5684,
+        freeDeliveryRadiusKm: 5.0,
+        maxDeliveryRadiusKm: 10.0,
+        above5kmDeliveryFeePaise: 5000,
+      };
+    }
+  },
+
+  async updateDeliverySettings(above5kmDeliveryFeePaise: number) {
+    const base = getApiBase();
+    const res = await fetch(`${base}/delivery-zones/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ above5kmDeliveryFeePaise }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to update delivery settings');
+    }
+    return await res.json();
   },
 
   // 3. Delivery Slots with 1-minute Cache

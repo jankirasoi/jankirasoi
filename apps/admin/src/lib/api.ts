@@ -439,6 +439,41 @@ export const adminApi = {
     return res.json();
   },
 
+  // 11b. Fetch Delivery Settings (Radius & Charges)
+  async getDeliverySettings() {
+    const base = getApiBase();
+    try {
+      const res = await fetch(`${base}/delivery-zones/settings`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('Failed to fetch delivery settings');
+      return await res.json();
+    } catch {
+      return {
+        kitchenLat: 22.6288,
+        kitchenLng: 75.5684,
+        freeDeliveryRadiusKm: 5.0,
+        maxDeliveryRadiusKm: 10.0,
+        above5kmDeliveryFeePaise: 5000,
+      };
+    }
+  },
+
+  // 11c. Update Dynamic Delivery Charge for Above 5 KM
+  async updateDeliverySettings(above5kmDeliveryFeePaise: number) {
+    const base = getApiBase();
+    const res = await fetch(`${base}/delivery-zones/settings`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ above5kmDeliveryFeePaise }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || 'Failed to update delivery settings');
+    }
+    return await res.json();
+  },
+
   // 12. Upload Food Image directly to Supabase Storage (with Cloudinary fallback)
   async uploadFoodImage(file: File): Promise<string> {
     const base = getApiBase();

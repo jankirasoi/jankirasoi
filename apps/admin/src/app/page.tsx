@@ -243,12 +243,19 @@ function OrderDetailsPanel({
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-gray-600">
-            <span>GST / Tax (5%)</span>
-            <span className="font-mono font-semibold text-emerald-700">
-              +₹{((selectedOrder.taxPaise ?? Math.round((selectedOrder.subtotalPaise || selectedOrder.totalAmountPaise) * 0.05)) / 100).toFixed(2)}
-            </span>
-          </div>
+          {selectedOrder.taxPaise && selectedOrder.taxPaise > 0 ? (
+            <div className="flex items-center justify-between text-gray-600">
+              <span>GST / Tax</span>
+              <span className="font-mono font-semibold text-emerald-700">
+                +₹{(selectedOrder.taxPaise / 100).toFixed(2)}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-gray-400 text-[11px]">
+              <span>Taxes</span>
+              <span className="font-medium text-gray-500">Included in item prices</span>
+            </div>
+          )}
 
           {selectedOrder.packagingFeePaise ? selectedOrder.packagingFeePaise > 0 && (
             <div className="flex items-center justify-between text-gray-600">
@@ -279,7 +286,7 @@ function OrderDetailsPanel({
 
           <div className="pt-1.5 mt-0.5 border-t border-gray-200 flex items-center justify-between">
             <div>
-              <span className="font-bold text-gray-900 block text-xs">Total with GST</span>
+              <span className="font-bold text-gray-900 block text-xs">Total Amount</span>
               <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
                 {selectedOrder.paymentMethod || "COD"} • {selectedOrder.paymentStatus || "PENDING"}
               </span>
@@ -527,6 +534,8 @@ export default function OperationsConsolePage() {
   const [isKitchenOpen, setIsKitchenOpen] = useState<boolean>(true);
   const [autoAcceptOrders, setAutoAcceptOrders] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [above5kmFeeRupees, setAbove5kmFeeRupees] = useState<number>(50);
+  const [savingDeliveryFee, setSavingDeliveryFee] = useState<boolean>(false);
 
   // Filter Pills Sliding Bar Ref & Action
   const filterPillsRef = useRef<HTMLDivElement>(null);
@@ -830,6 +839,29 @@ export default function OperationsConsolePage() {
     }
   }, []);
 
+  // Fetch Delivery Settings (Charges & Radius)
+  const loadDeliverySettings = useCallback(async () => {
+    try {
+      const data = await adminApi.getDeliverySettings();
+      if (data && typeof data.above5kmDeliveryFeePaise === 'number') {
+        setAbove5kmFeeRupees(Math.round(data.above5kmDeliveryFeePaise / 100));
+      }
+    } catch {}
+  }, []);
+
+  const handleSaveDeliveryFee = async () => {
+    setSavingDeliveryFee(true);
+    try {
+      const feePaise = Math.max(0, Math.round(Number(above5kmFeeRupees) * 100));
+      await adminApi.updateDeliverySettings(feePaise);
+      showToast(`Saved! Delivery charge above 5 km set to ₹${above5kmFeeRupees}`);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to update delivery fee');
+    } finally {
+      setSavingDeliveryFee(false);
+    }
+  };
+
   // Hydrate console settings from localStorage
   useEffect(() => {
     try {
@@ -848,6 +880,7 @@ export default function OperationsConsolePage() {
     loadOrders();
     loadRiders();
     loadSlots();
+    loadDeliverySettings();
 
     // 1. Resilient polling fallback based on configured refresh interval
     let interval: NodeJS.Timeout | null = null;
@@ -1724,7 +1757,9 @@ export default function OperationsConsolePage() {
               </span>
             </div>
             <div className="text-[10px] text-gray-500 font-medium truncate">
-              Items: ₹{((order.subtotalPaise ?? (order.totalAmountPaise - (order.taxPaise || Math.round(order.totalAmountPaise * 0.05 / 1.05)))) / 100).toFixed(0)} + GST (5%): ₹{((order.taxPaise ?? Math.round(order.totalAmountPaise * 0.05 / 1.05)) / 100).toFixed(0)}
+              {order.taxPaise && order.taxPaise > 0
+                ? `Items: ₹${((order.subtotalPaise ?? (order.totalAmountPaise - order.taxPaise)) / 100).toFixed(0)} + GST: ₹${(order.taxPaise / 100).toFixed(0)}`
+                : `Items: ₹${((order.subtotalPaise ?? order.totalAmountPaise) / 100).toFixed(0)} (Taxes Incl.)`}
             </div>
           </div>
 
@@ -2479,7 +2514,7 @@ export default function OperationsConsolePage() {
                                       ₹{(order.totalAmountPaise / 100).toFixed(2)}
                                     </div>
                                     <div className="text-[10px] text-gray-500 font-medium">
-                                      Incl. GST: ₹{((order.taxPaise ?? Math.round(order.totalAmountPaise * 0.05 / 1.05)) / 100).toFixed(0)}
+                                      {order.taxPaise && order.taxPaise > 0 ? `Incl. GST: ₹${(order.taxPaise / 100).toFixed(0)}` : 'Prices tax-inclusive'}
                                     </div>
                                     <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold bg-gray-100 text-gray-600 mt-0.5 uppercase">
                                       {order.paymentMethod || 'COD'}
@@ -3557,26 +3592,79 @@ export default function OperationsConsolePage() {
                   </div>
                 </div>
 
-                {/* 3. Delivery Zones & Pincode Status */}
+                {/* 3. Delivery Zones & Dynamic Delivery Charges */}
                 <div className="bg-white p-4 sm:p-5 rounded-2xl border border-gray-200/90 shadow-2xs flex flex-col gap-3.5">
-                  <div className="flex items-center gap-2 border-b border-gray-100 pb-2.5 text-xs font-bold text-gray-900 uppercase tracking-wider">
-                    <span className="material-symbols-outlined text-[18px] text-blue-600">local_shipping</span>
-                    <span>Delivery Zone &amp; Serviceability</span>
+                  <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-gray-900 uppercase tracking-wider">
+                      <span className="material-symbols-outlined text-[18px] text-blue-600">local_shipping</span>
+                      <span>Delivery Zone &amp; Charges</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      Max 10 km Limit
+                    </span>
                   </div>
 
                   <div className="flex items-center justify-between text-xs">
                     <div>
                       <div className="font-bold text-gray-900">Central Hub Kitchen</div>
-                      <div className="text-[11px] text-gray-500">Sagore, Pithampur Industrial Area</div>
+                      <div className="text-[11px] text-gray-500">Sagore, Pithampur (22.6288, 75.5684)</div>
                     </div>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
                       PIN 454774
                     </span>
                   </div>
 
-                  <div className="bg-[#fcfdfa] p-2.5 rounded-xl border border-stone-200/80 flex items-center justify-between text-[11px]">
-                    <span className="text-gray-600">Base Sagore Delivery Fee</span>
-                    <span className="font-bold text-emerald-800">₹0 Free</span>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="bg-[#fcfdfa] p-2.5 rounded-xl border border-stone-200/80 flex flex-col gap-0.5">
+                      <span className="text-gray-500">Under 5 km (Free Zone)</span>
+                      <span className="font-bold text-emerald-800 text-xs">₹0 FREE</span>
+                    </div>
+                    <div className="bg-[#fcfdfa] p-2.5 rounded-xl border border-stone-200/80 flex flex-col gap-0.5">
+                      <span className="text-gray-500">Beyond 10 km Limit</span>
+                      <span className="font-bold text-rose-700 text-xs">No Delivery</span>
+                    </div>
+                  </div>
+
+                  {/* Dynamic delivery charge above 5 km */}
+                  <div className="pt-2 border-t border-gray-100 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-bold text-xs text-gray-900">Above 5 km Delivery Fee (5-10 km)</div>
+                        <div className="text-[11px] text-gray-500">Dynamic fee charged for orders 5.0 to 10.0 km from kitchen</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-xs font-bold">₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max="500"
+                          value={above5kmFeeRupees}
+                          onChange={(e) => setAbove5kmFeeRupees(Number(e.target.value))}
+                          placeholder="50"
+                          className="w-full pl-7 pr-3 py-1.5 rounded-xl border border-gray-200 text-xs font-bold text-gray-900 focus:outline-none focus:border-blue-600 bg-gray-50 focus:bg-white transition-colors"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveDeliveryFee}
+                        disabled={savingDeliveryFee}
+                        className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs transition-all disabled:opacity-50 cursor-pointer flex items-center gap-1.5 shrink-0"
+                      >
+                        {savingDeliveryFee ? (
+                          <>
+                            <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                            <span>Saving...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="material-symbols-outlined text-[14px]">save</span>
+                            <span>Save Fee</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
 

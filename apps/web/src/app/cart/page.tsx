@@ -396,7 +396,7 @@ export default function CartPage() {
           });
         } else {
           setPinStatusMsg({
-            text: res.message || 'Delivery not available beyond 15 km from Sagore Kitchen.',
+            text: res.message || 'Delivery not available beyond 10 km from Sagore Kitchen.',
             isError: true,
           });
         }
@@ -472,7 +472,7 @@ export default function CartPage() {
     }
 
     if (pinStatusMsg?.isError) {
-      showToast(pinStatusMsg.text || 'Cannot deliver to selected location (Beyond 15 km of Sagore Kitchen).', true);
+      showToast(pinStatusMsg.text || 'Cannot deliver to selected location (Beyond 10 km of Sagore Kitchen).', true);
       return;
     }
 
@@ -499,6 +499,8 @@ export default function CartPage() {
           serviceDate: today,
           deliverySlotId: selectedSlotId || slots[0]?.id || 'slot-lunch',
           pincode: pincode.trim() || '454774',
+          deliveryLat: coords?.lat ?? (typeof window !== 'undefined' && localStorage.getItem('jr_user_lat') ? parseFloat(localStorage.getItem('jr_user_lat')!) : undefined),
+          deliveryLng: coords?.lng ?? (typeof window !== 'undefined' && localStorage.getItem('jr_user_lng') ? parseFloat(localStorage.getItem('jr_user_lng')!) : undefined),
           items: items.map((i) => {
             let pid = i.productId;
             let vid = i.variantId;
@@ -883,7 +885,7 @@ export default function CartPage() {
 
   const itemsTotalPaise = items.reduce((acc, i) => acc + i.pricePaise * i.quantity, 0);
   const deliveryFeePaise = quote?.deliveryFeePaise ?? 0;
-  const packagingFeePaise = quote?.packagingFeePaise ?? 1500;
+  const packagingFeePaise = quote?.packagingFeePaise ?? 1000;
   const finalTotalPaise = (quote?.totalPaise ?? (itemsTotalPaise + deliveryFeePaise + packagingFeePaise)) + tipPaise;
 
   return (
@@ -1424,7 +1426,7 @@ export default function CartPage() {
             </div>
             <div className="flex justify-between text-xs sm:text-sm text-slate-600">
               <span>Platform &amp; Packaging Fee</span>
-              <span className="font-semibold text-slate-900">₹15</span>
+              <span className="font-semibold text-slate-900">₹{(packagingFeePaise / 100).toFixed(0)}</span>
             </div>
             {tipPaise > 0 && (
               <div className="flex justify-between text-xs sm:text-sm text-emerald-700 font-bold">

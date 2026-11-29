@@ -23,6 +23,8 @@ export default function AdminPortalPage() {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
+  const [above5kmFeeRupees, setAbove5kmFeeRupees] = useState<number>(50);
+  const [savingDeliveryFee, setSavingDeliveryFee] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -45,6 +47,28 @@ export default function AdminPortalPage() {
       setCheckingAuth(false);
     }
   }, []);
+
+  const loadDeliverySettings = useCallback(async () => {
+    try {
+      const data = await api.getDeliverySettings();
+      if (data && typeof data.above5kmDeliveryFeePaise === 'number') {
+        setAbove5kmFeeRupees(Math.round(data.above5kmDeliveryFeePaise / 100));
+      }
+    } catch {}
+  }, []);
+
+  const handleSaveDeliveryFee = async () => {
+    setSavingDeliveryFee(true);
+    try {
+      const feePaise = Math.max(0, Math.round(Number(above5kmFeeRupees) * 100));
+      await api.updateDeliverySettings(feePaise);
+      showToast(`Saved! Delivery charge above 5 km set to ₹${above5kmFeeRupees}`);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to update delivery fee');
+    } finally {
+      setSavingDeliveryFee(false);
+    }
+  };
 
   useEffect(() => {
     verifyAuth();
@@ -71,12 +95,13 @@ export default function AdminPortalPage() {
   useEffect(() => {
     if (adminUser) {
       loadOrders();
+      loadDeliverySettings();
       const interval = setInterval(() => {
         loadOrders(true);
       }, 15000);
       return () => clearInterval(interval);
     }
-  }, [adminUser, loadOrders]);
+  }, [adminUser, loadOrders, loadDeliverySettings]);
 
   // Handle Login
   const handleLogin = async (e: React.FormEvent) => {
@@ -363,6 +388,48 @@ export default function AdminPortalPage() {
             <span className="text-2xl font-black text-emerald-600 mt-1">
               {orders.filter((o) => o.status === 'DELIVERED').length}
             </span>
+          </div>
+        </div>
+
+        {/* Delivery Zone & Dynamic Pricing Settings */}
+        <div className="bg-white p-4 rounded-2xl border border-amber-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center border border-blue-200 shrink-0">
+              <span className="material-symbols-outlined text-[20px]">local_shipping</span>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-black text-slate-900 uppercase tracking-wider">Delivery Zone &amp; Pricing</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  Max 10 km • Sagore Kitchen
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Under 5 km: <strong className="text-emerald-700">₹0 Free</strong> • Beyond 10 km: <strong className="text-rose-600">Blocked</strong> • 5-10 km: Dynamic fee below
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold">₹</span>
+              <input
+                type="number"
+                min="0"
+                max="500"
+                value={above5kmFeeRupees}
+                onChange={(e) => setAbove5kmFeeRupees(Number(e.target.value))}
+                placeholder="50"
+                className="w-24 pl-6 pr-2 py-1.5 rounded-xl border border-slate-200 text-xs font-black text-slate-900 bg-slate-50 focus:bg-white focus:border-blue-600 outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveDeliveryFee}
+              disabled={savingDeliveryFee}
+              className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              {savingDeliveryFee ? 'Saving...' : 'Save Fee'}
+            </button>
           </div>
         </div>
 

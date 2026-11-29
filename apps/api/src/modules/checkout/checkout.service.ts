@@ -111,15 +111,20 @@ export class CheckoutService {
     const cleanPin = (dto.pincode || '454774').trim().replace(/\D/g, '');
     const serviceDateStr = dto.serviceDate.split('T')[0];
 
-    // 1. Fast In-Memory Zone Check
-    let zone = this.zoneCache.get(cleanPin)?.data;
-    if (!zone || this.zoneCache.get(cleanPin)!.expiry < Date.now()) {
+    // 1. Zone Check
+    const coordKey =
+      typeof dto.deliveryLat === 'number' && typeof dto.deliveryLng === 'number'
+        ? `_${dto.deliveryLat.toFixed(4)}_${dto.deliveryLng.toFixed(4)}`
+        : '';
+    const zoneCacheKey = `${cleanPin}${coordKey}`;
+    let zone = this.zoneCache.get(zoneCacheKey)?.data;
+    if (!zone || this.zoneCache.get(zoneCacheKey)!.expiry < Date.now()) {
       const dbZone = await this.prisma.deliveryZone.findUnique({ where: { pincode: cleanPin } }).catch(() => null);
-      const zoneCheck = await this.deliveryZonesService.checkPincode(cleanPin);
+      const zoneCheck = await this.deliveryZonesService.checkPincode(cleanPin, dto.deliveryLat, dto.deliveryLng);
       if (!zoneCheck.serviceable) {
         throw new BadRequestException({
           code: 'UNSERVICEABLE_ZONE',
-          message: zoneCheck.message || 'Delivery is only available within 15 km of Sagore Kitchen (MP 454774).',
+          message: zoneCheck.message || 'Delivery is only available within 10 km of Sagore Kitchen (MP 454774).',
         });
       }
 
@@ -127,12 +132,12 @@ export class CheckoutService {
         id: dbZone ? dbZone.id : null,
         name: dbZone?.name || zoneCheck.zoneName || 'Sagore Delivery Zone',
         pincode: cleanPin,
-        deliveryFeePaise: dbZone ? dbZone.deliveryFeePaise : zoneCheck.deliveryFeePaise,
-        freeDeliveryThresholdPaise: dbZone ? dbZone.freeDeliveryThresholdPaise : (zoneCheck.isFreeDelivery ? 0 : 49900),
+        deliveryFeePaise: zoneCheck.deliveryFeePaise,
+        freeDeliveryThresholdPaise: dbZone?.freeDeliveryThresholdPaise ?? (zoneCheck.isFreeDelivery ? 0 : 49900),
         minOrderPaise: dbZone?.minOrderPaise || 0,
         isActive: true,
       };
-      this.zoneCache.set(cleanPin, { data: zone, expiry: Date.now() + 10 * 60 * 1000 });
+      this.zoneCache.set(zoneCacheKey, { data: zone, expiry: Date.now() + 5 * 60 * 1000 });
     }
 
     // 2. Fast In-Memory Slot Check
@@ -277,8 +282,8 @@ export class CheckoutService {
       deliveryFeePaise = 0;
     }
 
-    const packagingFeePaise = 1500; // Flat ₹15 packaging fee per order
-    const taxPaise = Math.round(subtotalPaise * 0.05); // 5% GST on food
+    const packagingFeePaise = 1000; // Flat ₹10 platform & packaging fee per order
+    const taxPaise = 0; // Menu prices are all-inclusive of taxes (no separate GST charged)
     const discountPaise = 0;
     const totalAmountPaise = subtotalPaise + deliveryFeePaise + packagingFeePaise + taxPaise - discountPaise;
 

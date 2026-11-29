@@ -325,12 +325,19 @@ function DeliveryDetailsCard({ order }: { order: TrackOrderResponse }) {
                 <span>Items Subtotal</span>
                 <span>₹{((order.subtotalPaise ?? (order.totalAmountPaise - (order.taxPaise || 0))) / 100).toFixed(0)}</span>
               </div>
-              <div className="flex justify-between text-[11px] text-slate-500">
-                <span>GST (5%)</span>
-                <span className="text-emerald-700 font-semibold">+₹{((order.taxPaise ?? Math.round(order.totalAmountPaise * 0.05 / 1.05)) / 100).toFixed(0)}</span>
-              </div>
+              {order.taxPaise && order.taxPaise > 0 ? (
+                <div className="flex justify-between text-[11px] text-slate-500">
+                  <span>GST (5%)</span>
+                  <span className="text-emerald-700 font-semibold">+₹{(order.taxPaise / 100).toFixed(0)}</span>
+                </div>
+              ) : (
+                <div className="flex justify-between text-[11px] text-slate-400">
+                  <span>Taxes</span>
+                  <span className="text-slate-500 font-medium">Included in item prices</span>
+                </div>
+              )}
               <div className="flex justify-between text-xs font-black text-slate-900 pt-1 border-t border-slate-100">
-                <span>Total with GST</span>
+                <span>Total Amount</span>
                 <span className="text-emerald-700">₹{(order.totalAmountPaise / 100).toFixed(0)}</span>
               </div>
               <div className="text-[11px] text-slate-500 mt-1">

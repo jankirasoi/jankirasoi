@@ -6,7 +6,8 @@ export const SAGORE_KITCHEN_LAT = 22.6288;
 export const SAGORE_KITCHEN_LNG = 75.5684;
 export const SAGORE_DEFAULT_PINCODE = '454774';
 export const FREE_DELIVERY_RADIUS_KM = 5.0;
-export const MAX_DELIVERY_RADIUS_KM = 15.0;
+export const MAX_DELIVERY_RADIUS_KM = 10.0;
+export const DEFAULT_ABOVE_5KM_DELIVERY_FEE_PAISE = 5000; // Flat ₹50.00 above 5 km
 
 export function calculateHaversineDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371; // Earth's radius in km
@@ -202,7 +203,7 @@ export class DeliveryZonesService {
           distanceKm = cleanPin.startsWith('454') ? 22.0 : cleanPin.startsWith('452') ? 28.0 : 45.0;
         }
 
-        // 2. Beyond 15km: Delivery is strictly NOT available
+        // 2. Beyond 10km: Delivery is strictly NOT available
         if (distanceKm > MAX_DELIVERY_RADIUS_KM) {
           return {
             serviceable: false,
@@ -214,7 +215,7 @@ export class DeliveryZonesService {
             minOrderPaise: 0,
             deliveryFeePaise: 0,
             isFreeDelivery: false,
-            message: `Delivery not available beyond 15 km from Sagore Kitchen. (Your location is ~${distanceKm} km away)`,
+            message: `Delivery not available beyond 10 km from Sagore Kitchen. (Your location is ~${distanceKm} km away)`,
           };
         }
 
@@ -239,10 +240,10 @@ export class DeliveryZonesService {
           };
         }
 
-        // 4. Beyond 5km up to 15km: Free delivery is removed, standard delivery fee applies
+        // 4. Beyond 5km up to 10km: Free delivery is removed, dynamic delivery fee applies (default ₹50)
+        const above5kmFee = await this.getDeliveryFeeAbove5km();
         const zoneConfig = SAGORE_LOCAL_PINCODES[cleanPin];
-        const deliveryFeePaise = distanceKm <= 10.0 ? 3500 : 4500; // ₹35 up to 10km, ₹45 up to 15km
-        const feeRupees = (deliveryFeePaise / 100).toFixed(0);
+        const feeRupees = (above5kmFee / 100).toFixed(0);
 
         return {
           serviceable: true,
@@ -254,7 +255,7 @@ export class DeliveryZonesService {
           state: zoneConfig?.state || location.state || 'Madhya Pradesh',
           distanceKm,
           minOrderPaise: 0,
-          deliveryFeePaise, // Fee applies!
+          deliveryFeePaise: above5kmFee, // Dynamic fee applies!
           isFreeDelivery: false,
           freeDeliveryThresholdPaise: 49900,
           estimatedDeliveryMinutes: 45,
@@ -264,6 +265,49 @@ export class DeliveryZonesService {
       86400, // 24 hours in Upstash Redis
       300    // 5 minutes in L1 memory
     );
+  }
+
+  async getDeliveryFeeAbove5km(): Promise<number> {
+    try {
+      const cached = await this.redis.get<number>('janki:settings:delivery_fee_above_5km');
+      if (typeof cached === 'number' && cached >= 0) {
+        return cached;
+      }
+    } catch {
+      // fallback on redis error
+    }
+    return DEFAULT_ABOVE_5KM_DELIVERY_FEE_PAISE;
+  }
+
+  async setDeliveryFeeAbove5km(feePaise: number): Promise<number> {
+    const validFee = Math.max(0, Math.round(feePaise));
+    await this.redis.set('janki:settings:delivery_fee_above_5km', validFee, 0); // No expiration
+    // Also clear zones cache so recalculations pick up the new fee
+    await this.redis.del('janki:zones:all');
+    return validFee;
+  }
+
+  async getDeliverySettings() {
+    const above5kmDeliveryFeePaise = await this.getDeliveryFeeAbove5km();
+    return {
+      kitchenLat: SAGORE_KITCHEN_LAT,
+      kitchenLng: SAGORE_KITCHEN_LNG,
+      freeDeliveryRadiusKm: FREE_DELIVERY_RADIUS_KM,
+      maxDeliveryRadiusKm: MAX_DELIVERY_RADIUS_KM,
+      above5kmDeliveryFeePaise,
+    };
+  }
+
+  async updateDeliverySettings(feePaise: number) {
+    const updatedFee = await this.setDeliveryFeeAbove5km(feePaise);
+    return {
+      success: true,
+      kitchenLat: SAGORE_KITCHEN_LAT,
+      kitchenLng: SAGORE_KITCHEN_LNG,
+      freeDeliveryRadiusKm: FREE_DELIVERY_RADIUS_KM,
+      maxDeliveryRadiusKm: MAX_DELIVERY_RADIUS_KM,
+      above5kmDeliveryFeePaise: updatedFee,
+    };
   }
 
   async getAllActiveZones() {
