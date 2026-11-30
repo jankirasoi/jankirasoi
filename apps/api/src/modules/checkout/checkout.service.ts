@@ -552,14 +552,24 @@ export class CheckoutService {
             status: 'PENDING',
           },
         });
-      } catch (err) {
-        this.logger.error(`Razorpay order creation failed: ${(err as Error).message}`);
+      } catch (err: any) {
+        const description =
+          err?.error?.description ||
+          err?.description ||
+          err?.message ||
+          (err?.statusCode === 401
+            ? 'Razorpay credentials authentication failed. Please verify API Key & Secret in Razorpay Dashboard.'
+            : 'Payment gateway order creation failed.');
+        this.logger.error(`Razorpay order creation failed: ${description}`);
         try {
           await this.prisma.$executeRawUnsafe(`
             DELETE FROM orders WHERE id = '${orderId}';
+            UPDATE delivery_slot_capacities
+            SET booked_count = GREATEST(0, booked_count - 1)
+            WHERE delivery_slot_id = '${cached.deliverySlotId}' AND service_date = '${serviceDateStr}'::date;
           `);
         } catch {}
-        throw new BadRequestException(`Payment gateway error: ${(err as Error).message}`);
+        throw new BadRequestException(`Payment gateway error: ${description}`);
       }
     }
 

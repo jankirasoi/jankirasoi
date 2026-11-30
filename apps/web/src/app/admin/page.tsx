@@ -158,7 +158,7 @@ export default function AdminPortalPage() {
   // Filter orders
   const filteredOrders = orders.filter((o) => {
     if (activeTab === 'ALL') return true;
-    if (activeTab === 'PLACED') return o.status === 'PLACED' || o.status === 'PENDING_PAYMENT' || o.status === 'ACCEPTED';
+    if (activeTab === 'PLACED') return o.status === 'PLACED' || o.status === 'ACCEPTED';
     if (activeTab === 'PREPARING') return o.status === 'PREPARING' || o.status === 'READY_FOR_PICKUP';
     if (activeTab === 'OUT_FOR_DELIVERY') return o.status === 'OUT_FOR_DELIVERY';
     if (activeTab === 'DELIVERED') return o.status === 'DELIVERED';
@@ -447,7 +447,7 @@ export default function AdminPortalPage() {
                 }`}
               >
                 {tab === 'ALL' && `All (${orders.length})`}
-                {tab === 'PLACED' && `New / Placed (${orders.filter((o) => o.status === 'PLACED' || o.status === 'PENDING_PAYMENT' || o.status === 'ACCEPTED').length})`}
+                {tab === 'PLACED' && `New / Placed (${orders.filter((o) => o.status === 'PLACED' || o.status === 'ACCEPTED').length})`}
                 {tab === 'PREPARING' && `Kitchen Prep (${orders.filter((o) => o.status === 'PREPARING' || o.status === 'READY_FOR_PICKUP').length})`}
                 {tab === 'OUT_FOR_DELIVERY' && `Out for Delivery (${orders.filter((o) => o.status === 'OUT_FOR_DELIVERY').length})`}
                 {tab === 'DELIVERED' && `Delivered (${orders.filter((o) => o.status === 'DELIVERED').length})`}

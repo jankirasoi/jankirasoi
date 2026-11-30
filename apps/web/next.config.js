@@ -32,6 +32,15 @@ const nextConfig = {
   },
   headers: async () => [
     {
+      source: '/:path*',
+      headers: [
+        {
+          key: 'Permissions-Policy',
+          value: 'payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), geolocation=(self)',
+        },
+      ],
+    },
+    {
       source: '/:all*(svg|jpg|png|webp|avif|woff2)',
       headers: [
         {

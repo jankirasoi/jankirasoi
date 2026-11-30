@@ -1496,6 +1496,11 @@ export default function OperationsConsolePage() {
 
       if (!matchesSearch) return false;
 
+      // Never show unpaid orders awaiting online payment in live kitchen cooking queues
+      if (order.status === 'PENDING_PAYMENT' || (order.paymentMethod === 'RAZORPAY' && order.paymentStatus === 'PENDING')) {
+        return activeFilterTab === 'ALL';
+      }
+
       // ACTIVE hides delivered and cancelled orders from live screen by default
       if (activeFilterTab === 'ACTIVE') return order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
       if (activeFilterTab === 'NEW') return order.status === 'PLACED';

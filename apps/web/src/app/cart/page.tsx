@@ -620,179 +620,183 @@ export default function CartPage() {
         }
       }
 
-      // Successfully placed on backend
-      orderIdempotencyKeyRef.current = null;
-      setOrderSuccessData({
-        orderNumber: orderResult.orderNumber,
-        trackingToken: orderResult.trackingToken,
-      });
-
-      // Instant 0ms local broadcast to any open kitchen admin tab
-      try {
-        const bc = new BroadcastChannel('jankirasoi_orders_channel');
-        bc.postMessage({
-          type: 'ORDER_CREATED',
-          orderNumber: orderResult.orderNumber,
-          orderId: orderResult.orderId,
+      // Helper to finalize confirmed orders (COD or verified Razorpay)
+      const finalizeConfirmedOrder = (confirmedResult: any) => {
+        orderIdempotencyKeyRef.current = null;
+        setOrderSuccessData({
+          orderNumber: confirmedResult.orderNumber,
+          trackingToken: confirmedResult.trackingToken,
         });
-        setTimeout(() => bc.close(), 1000);
-      } catch {}
 
-      if (typeof window !== 'undefined') {
+        // 1. Instant 0ms broadcast to kitchen only AFTER payment confirmed
         try {
-          window.localStorage.setItem('jr_last_tracking_token', orderResult.trackingToken);
-          window.localStorage.setItem('jr_last_order_number', orderResult.orderNumber);
-          window.localStorage.setItem('jr_customer_phone', customerPhone.trim());
-          if (customerName) window.localStorage.setItem('jr_customer_name', customerName.trim());
-          window.localStorage.setItem(
-            'jr_customer_address',
-            JSON.stringify({ flat, street, landmark, pincode })
-          );
-          const recents = JSON.parse(window.localStorage.getItem('jr_recent_orders') || '[]');
-          recents.unshift({
-            id: orderResult.orderNumber,
-            orderNumber: orderResult.orderNumber,
-            trackingToken: orderResult.trackingToken,
-            status: orderResult.status || (paymentMethod === 'COD' ? 'PLACED' : 'PENDING_PAYMENT'),
-            totalAmountPaise: finalTotalPaise,
-            paymentMethod: paymentMethod,
-            createdAt: new Date().toISOString(),
-            itemsSummary: items.map((i) => i.quantity + 'x ' + i.name).join(' • '),
-            deliveryAddress: { flat, street, landmark, pincode },
-            items: items.map((i) => ({
-              name: i.name,
-              quantity: i.quantity,
-              variant: i.variantName,
-              pricePaise: i.pricePaise,
-            })),
+          const bc = new BroadcastChannel('jankirasoi_orders_channel');
+          bc.postMessage({
+            type: 'ORDER_CREATED',
+            orderNumber: confirmedResult.orderNumber,
+            orderId: confirmedResult.orderId,
           });
-          window.localStorage.setItem('jr_recent_orders', JSON.stringify(recents.slice(0, 20)));
-          window.dispatchEvent(
-            new CustomEvent('jr_order_placed', {
-              detail: {
-                trackingToken: orderResult.trackingToken,
-                orderNumber: orderResult.orderNumber,
-              },
-            })
-          );
+          setTimeout(() => bc.close(), 1000);
         } catch {}
-      }
 
-      api
-        .loginCustomer(customerPhone.trim(), customerName.trim(), {
-          flat: flat.trim(),
-          street: street.trim(),
-          landmark: landmark.trim() || undefined,
-          pincode: pincode.trim(),
-        })
-        .catch(() => {});
-
-      // If Razorpay Online Payment selected, open Razorpay Standard Checkout modal
-      if (paymentMethod === 'RAZORPAY') {
-        const isScriptLoaded = await loadRazorpayCheckoutScript();
-        if (!isScriptLoaded) {
-          setPlacingOrder(false);
-          isSubmittingOrderRef.current = false;
-          showToast('Failed to load Razorpay payment gateway. Please check your internet connection.', true);
-          return;
+        // 2. Persist to customer storage
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('jr_last_tracking_token', confirmedResult.trackingToken);
+            window.localStorage.setItem('jr_last_order_number', confirmedResult.orderNumber);
+            window.localStorage.setItem('jr_customer_phone', customerPhone.trim());
+            if (customerName) window.localStorage.setItem('jr_customer_name', customerName.trim());
+            window.localStorage.setItem(
+              'jr_customer_address',
+              JSON.stringify({ flat, street, landmark, pincode })
+            );
+            const recents = JSON.parse(window.localStorage.getItem('jr_recent_orders') || '[]');
+            recents.unshift({
+              id: confirmedResult.orderNumber,
+              orderNumber: confirmedResult.orderNumber,
+              trackingToken: confirmedResult.trackingToken,
+              status: 'PLACED',
+              totalAmountPaise: finalTotalPaise,
+              paymentMethod: paymentMethod,
+              createdAt: new Date().toISOString(),
+              itemsSummary: items.map((i) => i.quantity + 'x ' + i.name).join(' • '),
+              deliveryAddress: { flat, street, landmark, pincode },
+              items: items.map((i) => ({
+                name: i.name,
+                quantity: i.quantity,
+                variant: i.variantName,
+                pricePaise: i.pricePaise,
+              })),
+            });
+            window.localStorage.setItem('jr_recent_orders', JSON.stringify(recents.slice(0, 20)));
+            window.dispatchEvent(
+              new CustomEvent('jr_order_placed', {
+                detail: {
+                  trackingToken: confirmedResult.trackingToken,
+                  orderNumber: confirmedResult.orderNumber,
+                },
+              })
+            );
+          } catch {}
         }
 
-        const rzpKeyId =
-          orderResult.payment?.razorpayKeyId ||
-          orderResult.razorpayKeyId ||
-          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+        api
+          .loginCustomer(customerPhone.trim(), customerName.trim(), {
+            flat: flat.trim(),
+            street: street.trim(),
+            landmark: landmark.trim() || undefined,
+            pincode: pincode.trim(),
+          })
+          .catch(() => {});
 
-        if (!rzpKeyId) {
-          setPlacingOrder(false);
-          isSubmittingOrderRef.current = false;
-          showToast('Payment gateway configuration missing. Please contact kitchen support.', true);
-          return;
-        }
+        clearCart();
+        setPlacingOrder(false);
+        isSubmittingOrderRef.current = false;
+        showToast('Order confirmed! Opening live tracking...');
+        router.push(`/track?token=${confirmedResult.trackingToken}`);
+      };
 
-        const rzpOrderId = orderResult.payment?.razorpayOrderId || orderResult.razorpayOrderId;
-
-        if (!rzpOrderId) {
-          setPlacingOrder(false);
-          isSubmittingOrderRef.current = false;
-          showToast('Payment gateway error: Razorpay order ID not received.', true);
-          return;
-        }
-
-        const rzpOptions = {
-          key: rzpKeyId,
-          amount: orderResult.payment?.amountPaise || finalTotalPaise,
-          currency: 'INR',
-          name: 'Janki Rasoi',
-          description: `Order ${orderResult.orderNumber} - Healthy Homestyle Meals`,
-          image: 'https://jankirasoi.in/favicon.ico',
-          order_id: rzpOrderId,
-          prefill: {
-            name: customerName.trim(),
-            contact: customerPhone.trim(),
-          },
-          notes: {
-            orderNumber: orderResult.orderNumber,
-            orderId: orderResult.orderId,
-          },
-          theme: {
-            color: '#008744',
-          },
-          modal: {
-            ondismiss: () => {
-              setPlacingOrder(false);
-              isSubmittingOrderRef.current = false;
-              showToast('Payment window closed. You can retry checkout anytime.', true);
-            },
-          },
-          handler: async (response: {
-            razorpay_payment_id: string;
-            razorpay_order_id: string;
-            razorpay_signature: string;
-          }) => {
-            try {
-              showToast('Verifying payment signature with kitchen server...');
-              await api.verifyRazorpayPayment({
-                orderId: orderResult.orderId,
-                razorpayOrderId: response.razorpay_order_id,
-                razorpayPaymentId: response.razorpay_payment_id,
-                razorpaySignature: response.razorpay_signature,
-              });
-
-              clearCart();
-              setPlacingOrder(false);
-              isSubmittingOrderRef.current = false;
-              showToast('Payment successful! Your order has been placed.');
-              router.push(`/track?token=${orderResult.trackingToken}`);
-            } catch (verifyErr: any) {
-              setPlacingOrder(false);
-              isSubmittingOrderRef.current = false;
-              showToast(
-                verifyErr.message || 'Payment signature verification failed. Please contact kitchen support.',
-                true
-              );
-            }
-          },
-        };
-
-        const rzpInstance = new (window as any).Razorpay(rzpOptions);
-        rzpInstance.on('payment.failed', (failedRes: any) => {
-          setPlacingOrder(false);
-          isSubmittingOrderRef.current = false;
-          const failureReason =
-            failedRes.error?.description || failedRes.error?.reason || 'Payment failed or cancelled';
-          showToast(`Payment failed: ${failureReason}`, true);
-        });
-
-        rzpInstance.open();
+      if (paymentMethod === 'COD') {
+        finalizeConfirmedOrder(orderResult);
         return;
       }
 
-      // COD payment flow
-      clearCart();
-      setPlacingOrder(false);
-      isSubmittingOrderRef.current = false;
-      showToast('Order confirmed! Opening live tracking...');
-      router.push(`/track?token=${orderResult.trackingToken}`);
+      // Online Razorpay Flow: DO NOT finalize until signature verified!
+      const isScriptLoaded = await loadRazorpayCheckoutScript();
+      if (!isScriptLoaded) {
+        setPlacingOrder(false);
+        isSubmittingOrderRef.current = false;
+        showToast('Failed to load Razorpay payment gateway. Please check your internet connection or use Cash on Delivery.', true);
+        return;
+      }
+
+      const rzpKeyId =
+        orderResult.payment?.razorpayKeyId ||
+        orderResult.razorpayKeyId ||
+        process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+
+      if (!rzpKeyId) {
+        setPlacingOrder(false);
+        isSubmittingOrderRef.current = false;
+        showToast('Payment gateway configuration missing. Please select Cash on Delivery or contact kitchen support.', true);
+        return;
+      }
+
+      const rzpOrderId = orderResult.payment?.razorpayOrderId || orderResult.razorpayOrderId;
+      if (!rzpOrderId) {
+        setPlacingOrder(false);
+        isSubmittingOrderRef.current = false;
+        showToast('Payment gateway error: Razorpay order ID not received. Please select Cash on Delivery.', true);
+        return;
+      }
+
+      const rzpOptions = {
+        key: rzpKeyId,
+        amount: orderResult.payment?.amountPaise || finalTotalPaise,
+        currency: 'INR',
+        name: 'Janki Rasoi',
+        description: `Order ${orderResult.orderNumber} - Healthy Homestyle Meals`,
+        image: 'https://jankirasoi.in/favicon.ico',
+        order_id: rzpOrderId,
+        prefill: {
+          name: customerName.trim(),
+          contact: customerPhone.trim(),
+        },
+        notes: {
+          orderNumber: orderResult.orderNumber,
+          orderId: orderResult.orderId,
+        },
+        theme: {
+          color: '#008744',
+        },
+        modal: {
+          ondismiss: () => {
+            setPlacingOrder(false);
+            isSubmittingOrderRef.current = false;
+            showToast('Payment was not completed. Your items are safe in cart. Click Place Order to retry or select Cash on Delivery.', true);
+          },
+        },
+        handler: async (response: {
+          razorpay_payment_id: string;
+          razorpay_order_id: string;
+          razorpay_signature: string;
+        }) => {
+          try {
+            showToast('Verifying payment signature with kitchen server...');
+            const verification = await api.verifyRazorpayPayment({
+              orderId: orderResult.orderId,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature,
+            });
+
+            if (verification?.verified || verification?.success) {
+              finalizeConfirmedOrder(orderResult);
+            } else {
+              throw new Error('Payment verification could not be confirmed.');
+            }
+          } catch (verifyErr: any) {
+            setPlacingOrder(false);
+            isSubmittingOrderRef.current = false;
+            showToast(
+              verifyErr.message || 'Payment signature verification failed. Please contact kitchen support.',
+              true
+            );
+          }
+        },
+      };
+
+      const rzpInstance = new (window as any).Razorpay(rzpOptions);
+      rzpInstance.on('payment.failed', (failedRes: any) => {
+        setPlacingOrder(false);
+        isSubmittingOrderRef.current = false;
+        const failureReason =
+          failedRes.error?.description || failedRes.error?.reason || 'Payment failed or cancelled';
+        showToast(`Payment failed: ${failureReason}. You can retry or switch to Cash on Delivery.`, true);
+      });
+
+      rzpInstance.open();
+      return;
     } catch (err: any) {
       setPlacingOrder(false);
       isSubmittingOrderRef.current = false;
