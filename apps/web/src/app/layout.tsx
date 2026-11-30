@@ -6,6 +6,7 @@ import Footer from '../components/Footer';
 import BottomNav from '../components/BottomNav';
 import CustomerBanLockModal from '../components/CustomerBanLockModal';
 import CookieConsentBanner from '../components/CookieConsentBanner';
+import { Analytics } from '@vercel/analytics/next';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -291,6 +292,7 @@ export default function RootLayout({
           <Footer />
           <BottomNav />
           <CookieConsentBanner />
+          <Analytics />
         </CartProvider>
       </body>
     </html>
