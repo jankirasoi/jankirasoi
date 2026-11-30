@@ -29,10 +29,13 @@ export class PaymentsService {
   }
 
   private initRazorpayClient() {
-    const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
-    const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+    const raw_key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
+    const raw_key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+    const key_id = (raw_key_id || '').trim().replace(/^["']|["']$/g, '').trim();
+    const key_secret = (raw_key_secret || '').trim().replace(/^["']|["']$/g, '').trim();
     if (key_id && key_secret) {
       this.razorpayClient = new Razorpay({ key_id, key_secret });
+      this.logger.log(`Initialized Razorpay client with key_id: ${key_id.slice(0, 12)}... (len: ${key_id.length}), secret len: ${key_secret.length}`);
     }
   }
 

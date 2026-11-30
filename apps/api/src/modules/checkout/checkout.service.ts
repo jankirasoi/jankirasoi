@@ -59,10 +59,15 @@ export class CheckoutService {
     private readonly deliveryZonesService: DeliveryZonesService,
     private readonly redis: RedisService,
   ) {
-    const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
-    const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+    const raw_key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
+    const raw_key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+    const key_id = (raw_key_id || '').trim().replace(/^["']|["']$/g, '').trim();
+    const key_secret = (raw_key_secret || '').trim().replace(/^["']|["']$/g, '').trim();
     if (key_id && key_secret) {
       this.razorpayClient = new Razorpay({ key_id, key_secret });
+      this.logger.log(`Initialized Razorpay client with key_id: ${key_id.slice(0, 12)}... (len: ${key_id.length}), secret len: ${key_secret.length}`);
+    } else {
+      this.logger.warn('RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is not configured or empty on server.');
     }
   }
 
@@ -518,8 +523,10 @@ export class CheckoutService {
 
     if (dto.paymentMethod === 'RAZORPAY') {
       if (!this.razorpayClient) {
-        const key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
-        const key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+        const raw_key_id = this.configService.get<string>('RAZORPAY_KEY_ID');
+        const raw_key_secret = this.configService.get<string>('RAZORPAY_KEY_SECRET');
+        const key_id = (raw_key_id || '').trim().replace(/^["']|["']$/g, '').trim();
+        const key_secret = (raw_key_secret || '').trim().replace(/^["']|["']$/g, '').trim();
         if (key_id && key_secret) {
           this.razorpayClient = new Razorpay({ key_id, key_secret });
         }
@@ -560,7 +567,8 @@ export class CheckoutService {
           (err?.statusCode === 401
             ? 'Razorpay credentials authentication failed. Please verify API Key & Secret in Razorpay Dashboard.'
             : 'Payment gateway order creation failed.');
-        this.logger.error(`Razorpay order creation failed: ${description}`);
+        const raw_key_id = (this.configService.get<string>('RAZORPAY_KEY_ID') || '').trim();
+        this.logger.error(`Razorpay order creation failed (key_id prefix: ${raw_key_id.slice(0, 12)}...): ${description}`);
         try {
           await this.prisma.$executeRawUnsafe(`
             DELETE FROM orders WHERE id = '${orderId}';
